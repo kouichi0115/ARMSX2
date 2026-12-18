@@ -52,6 +52,11 @@ data class PatchManagerUiState(
     val editorText: String = "",
     val editorNew: Boolean = false,
     val editorLoading: Boolean = false,
+    // "Add a code" form (AYN Thor fork): a name and RAW or patch= codes, saved as one labelled,
+    // enabled cheat in the game's file. Friendlier than the raw editor for one code off a website.
+    val codeFormOpen: Boolean = false,
+    val codeName: String = "",
+    val codeText: String = "",
     val message: String? = null,
     val error: String? = null,
 )
@@ -966,6 +971,64 @@ class PatchManagerViewModel(application: Application) : AndroidViewModel(applica
             }
         }
     }
+
+    fun openCodeForm() {
+        state.value = state.value.copy(codeFormOpen = true, codeName = "", codeText = "")
+    }
+
+    fun updateCodeName(text: String) { state.value = state.value.copy(codeName = text) }
+    fun updateCodeText(text: String) { state.value = state.value.copy(codeText = text) }
+    fun closeCodeForm() { state.value = state.value.copy(codeFormOpen = false) }
+
+    /**
+     * Save the form as one labelled cheat, switched on, in this game's cheats file (appended to
+     * an existing `<SERIAL>_<CRC>.pnach`, else a new one). Unlike [saveEditor] this DOES arm the
+     * cheat: the user typed it and named it to use it now, and only this one group is armed.
+     */
+    fun saveCodeForm() {
+        val snapshot = state.value
+        val name = snapshot.codeName.trim().replace(Regex("[\\[\\]\\r\\n]"), " ").trim()
+        val converted = com.armsx2.ThorCheats.toPnachLines(snapshot.codeText)
+        when {
+            name.isEmpty() -> { state.value = snapshot.copy(error = str("thor.code.needName")); return }
+            converted.badLine != null -> {
+                state.value = snapshot.copy(error = str("thor.code.badLine").replace("{line}", converted.badLine))
+                return
+            }
+            converted.lines.isEmpty() -> { state.value = snapshot.copy(error = str("thor.code.needCode")); return }
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val serial = bestSerial()
+                    val crc = liveCrc() ?: error("no crc")
+                    val dir = patchDirectories().first().apply { mkdirs() }
+                    val existing = dir.listFiles()?.firstOrNull { f ->
+                        val n = f.nameWithoutExtension.uppercase()
+                        f.extension.equals("pnach", true) &&
+                            ((serial != null && n.startsWith("${serial}_$crc")) || n.startsWith(crc))
+                    }
+                    val file = existing ?: File(dir, if (serial != null) "${serial}_$crc.pnach" else "$crc.pnach")
+                    val before = if (file.exists()) file.readText().replace("\r\n", "\n").replace("\r", "\n") else
+                        "gametitle=${MainActivityRuntime.contextGame.value?.title.orEmpty()}\n"
+                    val block = "\n[$name]\n" + converted.lines.joinToString("\n") + "\n"
+                    file.writeText(before.trimEnd('\n') + "\n" + block)
+                    syncEnableListForFile(file)
+                    file
+                }
+            }
+            state.value = result.fold(
+                onSuccess = { f -> state.value.copy(codeFormOpen = false, message = str("thor.code.saved").replace("{name}", name).replace("{file}", f.name)) },
+                onFailure = { state.value.copy(error = str("thor.code.noGame")) },
+            )
+            if (result.isSuccess) {
+                reloadCore()
+                refresh()
+            }
+        }
+    }
+
+    private fun str(key: String): String = com.armsx2.i18n.I18n.get(key)
 
     private fun patchDirectories(): List<File> {
         val root = File(MainActivityRuntime.assetCopyRoot(getApplication()))

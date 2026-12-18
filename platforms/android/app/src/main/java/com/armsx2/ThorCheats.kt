@@ -103,6 +103,31 @@ object ThorCheats {
         return item.copy(cheat = current.copy(enabled = enable, body = newBody))
     }
 
+    /** Result of [toPnachLines]: the converted lines, or the first line that could not be read. */
+    data class Converted(val lines: List<String>, val badLine: String?)
+
+    private val RAW_RE = Regex("^([0-9A-Fa-f]{8})[\\s:,-]+([0-9A-Fa-f]{8})$")
+
+    /**
+     * Turn typed or pasted codes into pnach `patch=` lines.
+     *
+     * Accepts unencrypted RAW codes as found on most cheat sites (`2012A4C0 000003E7`, one code
+     * per line) and lines that are already `patch=...`. Blank lines and `//` comments are
+     * skipped. Encrypted CodeBreaker / Action Replay MAX codes look the same as RAW ones and
+     * cannot be told apart here; they convert but do nothing useful in game.
+     */
+    fun toPnachLines(codes: String): Converted {
+        val out = mutableListOf<String>()
+        for (raw in codes.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("//")) continue
+            if (PatchRepo.isPatchCommand(line)) { out += line.trimStart('/').trim(); continue }
+            val m = RAW_RE.matchEntire(line) ?: return Converted(out, line)
+            out += "patch=1,EE,${m.groupValues[1].uppercase()},extended,${m.groupValues[2].uppercase()}"
+        }
+        return Converted(out, null)
+    }
+
     /** The parser builds bodies from LF lines, so a CRLF file would never match verbatim. */
     private fun normalised(file: File): String =
         file.readText().replace("\r\n", "\n").replace("\r", "\n")

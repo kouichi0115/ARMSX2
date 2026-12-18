@@ -97,6 +97,7 @@ fun PatchManagerScreen(onBack: () -> Unit, game: GameInfo? = null, viewModel: Pa
                     RoundAction("＋", str("action.import"), { picker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) }, controllerId = "patches.top.import")
                     RoundAction("", str("patches.import.folder"), { folderPicker.launch(null) }, controllerId = "patches.top.folder", icon = { FolderIcon(it) })
                     RoundAction("✎", str("patches.editor.new"), viewModel::newEditor, controllerId = "patches.top.new")
+                    RoundAction("✦", str("thor.code.add"), viewModel::openCodeForm, controllerId = "patches.top.addcode")
                     RoundAction("↻", str("games.card.refresh"), viewModel::refresh, controllerId = "patches.top.refresh")
                 },
             )
@@ -125,6 +126,9 @@ fun PatchManagerScreen(onBack: () -> Unit, game: GameInfo? = null, viewModel: Pa
     if (state.editorPath != null) {
         PnachEditor(state, viewModel)
     }
+    if (state.codeFormOpen) {
+        CodeForm(state, viewModel)
+    }
     (state.error ?: state.message)?.let { message ->
         androidx.compose.runtime.DisposableEffect(Unit) {
             com.armsx2.MenuSfx.play(com.armsx2.MenuSfx.Event.POPUP_OPEN)
@@ -136,6 +140,77 @@ fun PatchManagerScreen(onBack: () -> Unit, game: GameInfo? = null, viewModel: Pa
             onDismiss = viewModel::dismissMessage,
             idPrefix = "patches.message",
         )
+    }
+}
+
+/**
+ * "Add a code" form (AYN Thor fork): a name plus RAW (`2012A4C0 000003E7`) or `patch=` lines,
+ * saved as one labelled cheat that is switched on straight away. The raw editor stays for whole
+ * files; this is for the common case of one code copied off a website.
+ */
+@Composable
+private fun CodeForm(state: PatchManagerUiState, viewModel: PatchManagerViewModel) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f)),
+    ) {
+        Surface(
+            Modifier.fillMaxSize().padding(10.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        ) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        str("thor.code.add"),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val paste = {
+                        clipboard.getText()?.text?.let { pasted ->
+                            viewModel.updateCodeText(
+                                if (state.codeText.isEmpty()) pasted else state.codeText.trimEnd() + "\n" + pasted,
+                            )
+                        }
+                        Unit
+                    }
+                    TextButton(
+                        onClick = paste,
+                        modifier = Modifier.controllerFocusable("patches.code.paste", onConfirm = paste),
+                    ) { Text(str("patches.editor.paste")) }
+                    TextButton(
+                        onClick = viewModel::closeCodeForm,
+                        modifier = Modifier.controllerFocusable("patches.code.cancel", onConfirm = viewModel::closeCodeForm),
+                    ) { Text(str("action.cancel")) }
+                    TextButton(
+                        onClick = viewModel::saveCodeForm,
+                        modifier = Modifier.controllerFocusable("patches.code.save", onConfirm = viewModel::saveCodeForm),
+                    ) { Text(str("action.save")) }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.codeName,
+                    onValueChange = viewModel::updateCodeName,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(str("thor.code.name")) },
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.codeText,
+                    onValueChange = viewModel::updateCodeText,
+                    modifier = Modifier.fillMaxSize(),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    ),
+                    label = { Text(str("thor.code.codes")) },
+                    placeholder = { Text(str("thor.code.placeholder")) },
+                )
+            }
+        }
     }
 }
 
