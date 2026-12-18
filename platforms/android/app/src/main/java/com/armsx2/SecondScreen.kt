@@ -579,8 +579,9 @@ object SecondScreen {
             // Scrollable, because the panel has no say in how tall it gets: the user picks how
             // many tiles are on it and how tall each one is, and a fixed root simply clipped
             // whatever did not fit off the bottom of the display with no indication it was there.
-            setContentView(
-                android.widget.ScrollView(context).apply {
+            // Held in a frame so the cheat list (Thor fork) can be laid over it and taken away
+            // again without rebuilding the panel.
+            val main = android.widget.ScrollView(context).apply {
                     isFillViewport = true
                     // Laid out the way ARMSX2's language reads, not the phone's (Armsx2LayoutDirection);
                     // dressed as PS2 Mode, left to right as the console's screens are.
@@ -592,8 +593,160 @@ object SecondScreen {
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                         ),
                     )
-                },
+                }
+            mainContent = main
+            contentFrame = android.widget.FrameLayout(context).apply {
+                addView(main, android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                ))
+            }
+            setContentView(contentFrame!!)
+            updateStats()
+        }
+
+        // ---- Cheat list (AYN Thor fork) ----------------------------------------------------------
+        // Lists the running game's installed cheats with a switch each, over the tile grid. Plain
+        // Views like the rest of the panel; file and core work runs on a worker thread through
+        // ThorCheats, and results come back through the panel's handler.
+
+        private var contentFrame: android.widget.FrameLayout? = null
+        private var mainContent: View? = null
+        private var cheatsView: View? = null
+
+        private fun showCheats() {
+            val frame = contentFrame ?: return
+            if (cheatsView != null) return
+            val pad = (dp * 14).toInt()
+            val root = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = panelBackground(context)
+                setPadding(pad, pad, pad, pad)
+            }
+            val header = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val back = TextView(context).styleAsTile(action = true).also { v ->
+                (v as TextView).text = "◀  " + I18n.get("thor.cheats.back")
+                v.minLines = 1
+                v.setOnClickListener { hideCheats() }
+            }
+            header.addView(back, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            header.addView(TextView(context).apply {
+                text = I18n.get("secondScreen.tile.cheats")
+                setTextColor(TEXT)
+                textSize = 18f
+                setPadding(pad, 0, 0, 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            root.addView(header, lp())
+
+            val status = TextView(context).apply {
+                text = I18n.get("thor.cheats.loading")
+                setTextColor(TEXT_DIM)
+                textSize = 14f
+                setPadding(0, pad, 0, pad)
+            }
+            root.addView(status, lp())
+
+            // The core applies no cheat at all while EmuCore/EnableCheats is off, so the master
+            // switch sits on top; without it a cheat switched on here would silently do nothing.
+            // Saved through the same path as the pause menu, so it lands in the same scope.
+            val master = android.widget.Switch(context).apply {
+                text = I18n.get("patches.cheats.label")
+                setTextColor(ACCENT)
+                textSize = 16f
+                isChecked = com.armsx2.ui.InGameOverlay.settingsState.value.emuCore.enableCheats
+                setPadding(0, 0, 0, pad / 2)
+                setOnCheckedChangeListener { _, checked ->
+                    val cur = com.armsx2.ui.InGameOverlay.settingsState.value
+                    if (cur.emuCore.enableCheats != checked) {
+                        com.armsx2.ui.InGameOverlay.saveSettings(
+                            cur.copy(emuCore = cur.emuCore.copy(enableCheats = checked)),
+                        )
+                    }
+                }
+            }
+            root.addView(master, lp())
+
+            val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            root.addView(
+                android.widget.ScrollView(context).apply { addView(list, lp()) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
             )
+
+            cheatsView = root
+            frame.addView(root, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+            mainContent?.visibility = View.GONE
+
+            kotlin.concurrent.thread(name = "thor-cheats-load") {
+                val items = runCatching { ThorCheats.load() }.getOrDefault(emptyList())
+                handler.post {
+                    if (cheatsView !== root) return@post
+                    if (items.isEmpty()) {
+                        status.text = I18n.get("thor.cheats.empty")
+                        return@post
+                    }
+                    status.visibility = View.GONE
+                    items.forEach {
+                        list.addView(cheatRow(it, status), lp().apply { bottomMargin = (dp * 6).toInt() })
+                    }
+                }
+            }
+        }
+
+        private fun cheatRow(initial: ThorCheats.Item, status: TextView): View {
+            var item = initial
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                val p = (dp * 10).toInt()
+                setPadding(p, p, p, p)
+            }.styleAsTile(action = false) as LinearLayout
+            val toggle = android.widget.Switch(context).apply {
+                text = item.name
+                setTextColor(TEXT)
+                textSize = 16f
+                isChecked = item.enabled
+            }
+            row.addView(toggle, lp())
+            if (item.cheat.description.isNotBlank()) {
+                row.addView(TextView(context).apply {
+                    text = item.cheat.description
+                    setTextColor(TEXT_DIM)
+                    textSize = 12f
+                }, lp())
+            }
+            toggle.setOnCheckedChangeListener { button, checked ->
+                if (checked == item.enabled) return@setOnCheckedChangeListener
+                button.isEnabled = false
+                val before = item
+                kotlin.concurrent.thread(name = "thor-cheats-set") {
+                    val after = runCatching { ThorCheats.set(before, checked) }.getOrNull()
+                    handler.post {
+                        button.isEnabled = true
+                        if (after != null) {
+                            item = after
+                        } else {
+                            // Put the switch back rather than leave it showing a state the file
+                            // does not have.
+                            (button as android.widget.Switch).isChecked = before.enabled
+                            status.text = I18n.get("thor.cheats.failed")
+                            status.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+            return row
+        }
+
+        private fun hideCheats() {
+            val view = cheatsView ?: return
+            contentFrame?.removeView(view)
+            cheatsView = null
+            mainContent?.visibility = View.VISIBLE
             updateStats()
         }
 
@@ -846,6 +999,7 @@ object SecondScreen {
                         (MainActivityRuntime.currentSaveSlot.intValue + 1) % 10
                 SecondScreenTile.HIDE ->
                     MainActivityRuntime.instance?.let { SecondScreen.set(it.applicationContext, false) }
+                SecondScreenTile.CHEATS -> showCheats()
                 else -> Unit
             }
             // Reflect the new state immediately rather than at the next 500ms tick — a tile that

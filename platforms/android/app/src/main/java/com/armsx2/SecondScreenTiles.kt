@@ -73,6 +73,9 @@ enum class SecondScreenTile(val id: String, val labelKey: String, val stat: Bool
     // "Not on THIS screen" as distinct from "off entirely" — the panel is the only place that
     // knows which display it landed on, so the opt-out belongs on it.
     NOT_HERE("nothere", "secondScreen.tile.notHere", icon = "⤫"),
+    // AYN Thor fork: opens the running game's cheat list on the panel, so a cheat can be switched
+    // without pausing into the patch manager. See ThorCheats.
+    CHEATS("cheats", "secondScreen.tile.cheats", icon = "✦"),
 
     MACRO1("macro1", "secondScreen.tile.macro1", icon = "①"),
     MACRO2("macro2", "secondScreen.tile.macro2", icon = "②"),
@@ -101,6 +104,7 @@ object SecondScreenLayout {
         SecondScreenTile.FAST_FORWARD,
         SecondScreenTile.PAUSE,
         SecondScreenTile.SCREENSHOT,
+        SecondScreenTile.CHEATS,
     )
 
     /**
@@ -116,13 +120,18 @@ object SecondScreenLayout {
      * runs exactly once.
      */
     private const val PREF_LAYOUT_VERSION = "secondScreen.layoutVersion"
-    private const val LAYOUT_VERSION = 2
+    private const val LAYOUT_VERSION = 3
 
     private val V2_ADDITIONS = listOf(
         SecondScreenTile.COVER,
         SecondScreenTile.ACHIEVEMENTS,
         SecondScreenTile.RA_POINTS,
         SecondScreenTile.RICH_PRESENCE,
+    )
+
+    /** AYN Thor fork: the cheat list tile. */
+    private val V3_ADDITIONS = listOf(
+        SecondScreenTile.CHEATS,
     )
 
     /** Bumped on any change so the panel knows to rebuild and Compose knows to recompose. */
@@ -162,7 +171,11 @@ object SecondScreenLayout {
                 // A brand-new panel already has them from DEFAULT; an existing one gets whatever
                 // it is missing appended, exactly once.
                 if (raw != null) {
-                    val missing = V2_ADDITIONS.filterNot { it in tiles }
+                    // Each version's tiles only once: a V2 tile the user has since removed must
+                    // not come back when a later version is added.
+                    val added = (if (version < 2) V2_ADDITIONS else emptyList()) +
+                        (if (version < 3) V3_ADDITIONS else emptyList())
+                    val missing = added.filterNot { it in tiles }
                     if (missing.isNotEmpty()) {
                         tiles = tiles + missing
                         persist()
